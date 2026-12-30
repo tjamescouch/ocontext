@@ -1,0 +1,11 @@
+{
+  "name": "ocontext",
+  "version": "0.1.0",
+  "description": "Two-region editable context extension (Append-Only KV Cache + Mutable Tail Scratchpad + Lossless Demand-Paged Slabs).",
+  "mcpServers": {
+    "ocontext": {
+      "command": "/usr/bin/python3",
+      "args": ["server/mcp_server.py"]
+    }
+  }
+}
