@@ -99,7 +99,7 @@ def tool_ctx_slab_load(args: dict[str, Any]) -> dict[str, Any]:
     return s.slab_load(
         slab_id=str(args.get("slab_id") or ""),
         offset_chars=int(args.get("offset_chars") or 0),
-        max_chars=int(args.get("max_chars") or 32768),
+        max_chars=(int(args["max_chars"]) if args.get("max_chars") is not None else 32768),
     )
 
 
@@ -308,6 +308,8 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 
 def _handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
     req_id = req.get("id")
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     method = req.get("method")
     params = req.get("params") or {}
 

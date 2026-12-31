@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
 import re
 import uuid
 from pathlib import Path
@@ -58,7 +59,7 @@ def _ensure_dir(path: Path) -> None:
 def _atomic_write_json(path: Path, obj: Any) -> None:
     _ensure_dir(path.parent)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | _NOFOLLOW | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(json.dumps(obj, indent=2, sort_keys=False) + "\n")
@@ -91,7 +92,7 @@ class OContextStore:
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
-        fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        fd = os.open(str(self.lock_path), os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -132,7 +133,7 @@ class OContextStore:
                 "tags": clean_tags,
                 "ts": _now_iso(),
             }
-            fd = os.open(str(self.kv_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            fd = os.open(str(self.kv_path), os.O_WRONLY | os.O_CREAT | _NOFOLLOW | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, separators=(",", ":")) + "\n")
             return entry
@@ -240,7 +241,7 @@ class OContextStore:
                 "promoted_from_pad": clean_key,
                 "ts": _now_iso(),
             }
-            fd = os.open(str(self.kv_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            fd = os.open(str(self.kv_path), os.O_WRONLY | os.O_CREAT | _NOFOLLOW | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, separators=(",", ":")) + "\n")
             if not keep_in_pad:
@@ -311,7 +312,7 @@ class OContextStore:
         with self._locked():
             if slab_file.exists():
                 existing = json.loads(slab_file.read_text(encoding="utf-8"))
-                return {**existing, "deduplicated": True}
+                return {k: v for k, v in existing.items() if k != "content"} | {"deduplicated": True}
             record = {
                 "slab_id": slab_id,
                 "title": clean_title,
