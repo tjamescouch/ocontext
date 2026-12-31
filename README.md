@@ -1,7 +1,5 @@
 # ocontext
 
-> **⚠️ Deprecated:** ocontext does not work. It is deprecated, and there is no replacement yet. Do not use it.
-
 > **⚠️ Experimental Software:** Early-stage [OWL](https://github.com/tjamescouch/owl)-specified engine and MCP plugin superseding [`gro`](https://github.com/tjamescouch/gro).
 
 **An extension of an agent's context window split into two regions that respect causal Transformer attention: an append-only KV Cache and a freely editable tail Scratchpad.**
