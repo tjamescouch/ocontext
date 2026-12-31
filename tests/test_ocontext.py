@@ -117,5 +117,38 @@ class OContextTests(unittest.TestCase):
         self.assertFalse(lines[2]["result"]["isError"])
 
 
+
+    def test_torn_kv_tail_resilience_and_small_slab_slice_and_unicode_bm25(self) -> None:
+        self.store.kv_append("ito_lemma", "Itô calculus drift α_1 and Fiedler λ_2 spectral bound.")
+        prefix_valid = self.store.render_kv_prefix()
+
+        # Simulate mid-write crash appending a torn JSON fragment to kv.jsonl
+        with self.store.kv_path.open("a", encoding="utf-8") as f:
+            f.write('{"seq":2,"topic":"broken_write","content":"unterminated')
+
+        # Reader must tolerate torn trailing line and preserve exact committed prefix!
+        self.assertEqual(self.store.render_kv_prefix(), prefix_valid)
+        self.assertEqual(self.store.status()["kv_entries"], 1)
+
+        # Next kv_append repairs torn tail cleanly and assigns seq=2
+        e2 = self.store.kv_append("after_crash", "Recovered cleanly with Freivalds check.")
+        self.assertEqual(e2["seq"], 2)
+        self.assertEqual(self.store.status()["kv_entries"], 2)
+
+        # slab_load honors small max_chars < 256 (clamped to [1, 262144])
+        slab = self.store.slab_archive("Unicode Slab", "0123456789abcdefghijklmnopqrstuvwxyz")
+        sliced = self.store.slab_load(slab["slab_id"], offset_chars=4, max_chars=10)
+        self.assertEqual(sliced["content"], "456789abcd")
+        self.assertEqual(sliced["returned_chars"], 10)
+        self.assertTrue(sliced["truncated"])
+
+        # Unicode BM25 + deduplicated query terms: repeating query token must give identical score
+        h_single = self.store.search("Itô λ_2")
+        h_dup = self.store.search("Itô Itô Itô λ_2 λ_2")
+        self.assertGreaterEqual(len(h_single), 1)
+        self.assertEqual(h_single[0]["id"], "kv#1")
+        self.assertEqual(h_single[0]["score"], h_dup[0]["score"])
+
+
 if __name__ == "__main__":
     unittest.main()

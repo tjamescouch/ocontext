@@ -17,7 +17,7 @@ from typing import Any, Iterator
 
 IDENT_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 SLAB_ID_RE = re.compile(r"^slab-[a-f0-9]{12}$")
-TOKEN_RE = re.compile(r"[a-z0-9_]+")
+TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 MAX_VALUE_BYTES = 256 * 1024
 
 
@@ -69,6 +69,20 @@ def _atomic_write_json(path: Path, obj: Any) -> None:
     os.replace(str(tmp), str(path))
 
 
+
+def _atomic_write_json_raw_lines(path: Path, raw_text: str) -> None:
+    _ensure_dir(path.parent)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | _NOFOLLOW | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(raw_text)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.replace(str(tmp), str(path))
+
+
 class OContextStore:
     """Manages one namespace containing:
       1. KV Cache (`kv.jsonl`): strictly append-only, prefix-immutable entries (100% KV-cache hit).
@@ -106,15 +120,35 @@ class OContextStore:
     # Region 1: Immutable Append-Only KV Cache (Upstream Prefix)
     # ------------------------------------------------------------------
 
-    def _read_kv_unlocked(self) -> list[dict[str, Any]]:
+    def _read_kv_unlocked(self, *, repair_torn_tail: bool = False) -> list[dict[str, Any]]:
         if not self.kv_path.exists():
             return []
+        raw_lines = self.kv_path.read_text(encoding="utf-8", errors="replace").splitlines()
         entries: list[dict[str, Any]] = []
-        with self.kv_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if s:
-                    entries.append(json.loads(s))
+        nonempty_idx = [i for i, ln in enumerate(raw_lines) if ln.strip()]
+        last_idx = nonempty_idx[-1] if nonempty_idx else -1
+        had_torn_tail = False
+        for i, line in enumerate(raw_lines):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                rec = json.loads(s)
+                if isinstance(rec, dict) and "seq" in rec and "topic" in rec and "content" in rec:
+                    entries.append(rec)
+                elif i == last_idx:
+                    had_torn_tail = True
+                else:
+                    raise ValueError(f"Malformed interior KV record at line {i + 1}")
+            except json.JSONDecodeError:
+                if i == last_idx:
+                    had_torn_tail = True
+                else:
+                    raise
+        if repair_torn_tail and had_torn_tail:
+            # Truncate only the uncommitted torn trailing bytes so existing valid prefix bytes stay identical
+            valid_blob = "".join(raw_lines[i] + "\n" for i in nonempty_idx[:-1])
+            _atomic_write_json_raw_lines(self.kv_path, valid_blob)
         return entries
 
     def kv_append(self, topic: str, content: str, tags: list[str] | None = None) -> dict[str, Any]:
@@ -124,7 +158,7 @@ class OContextStore:
         clean_tags = [validate_ident(t, "tag").lower() for t in (tags or [])][:16]
 
         with self._locked():
-            existing = self._read_kv_unlocked()
+            existing = self._read_kv_unlocked(repair_torn_tail=True)
             seq = (int(existing[-1]["seq"]) + 1) if existing else 1
             entry = {
                 "seq": seq,
@@ -231,7 +265,7 @@ class OContextStore:
             if clean_key not in pad:
                 raise KeyError(f"Scratchpad key {clean_key!r} does not exist.")
             content = validate_text(pad[clean_key].get("content", ""), "content")
-            existing = self._read_kv_unlocked()
+            existing = self._read_kv_unlocked(repair_torn_tail=True)
             seq = (int(existing[-1]["seq"]) + 1) if existing else 1
             entry = {
                 "seq": seq,
@@ -335,7 +369,7 @@ class OContextStore:
         record = json.loads(slab_file.read_text(encoding="utf-8"))
         full_text = str(record.get("content", ""))
         start = max(0, int(offset_chars))
-        limit = max(256, min(262144, int(max_chars)))
+        limit = max(1, min(262144, int(max_chars)))
         sliced = full_text[start : start + limit]
         return {
             "slab_id": sid,
@@ -350,7 +384,7 @@ class OContextStore:
 
     def search(self, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
         """Pure-stdlib BM25 search across KV Cache entries, Scratchpad registers, and archived Slabs."""
-        q_terms = TOKEN_RE.findall((query or "").lower())
+        q_terms = list(dict.fromkeys(TOKEN_RE.findall((query or "").lower())))
         if not q_terms:
             return []
 
