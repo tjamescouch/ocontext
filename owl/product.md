@@ -4,15 +4,17 @@ An agent context extension split explicitly into **two regions** matching how ca
 
 1. **The KV Cache (`kv` — Immutable, Append-Only Prefix):**
    - Verified facts, architectural invariants, and settled decisions append monotonically (`kv_append`).
-   - Not a single byte of the `kv` region ever mutates in place, guaranteeing **100% hardware KV prefix-cache reuse** across turns (`prefix(t)` is always an exact byte prefix of `prefix(t+1)`).
+   - The rendered `kv` wire prefix is byte-monotonic across appends (`prefix(t)` is an exact byte prefix of `prefix(t+1)`), so a host that injects that prefix upstream can reuse Transformer KV cache blocks.
 2. **The Scratchpad (`pad` — Freely Editable Tail):**
    - Named working buffers (`pad_set`, `pad_edit`, `pad_delete`) positioned strictly **downstream** at the ephemeral tail after the KV cache breakpoint.
-   - Agents freely rewrite, patch, and delete scratchpad notes in place without ever invalidating a single upstream token in the `kv` cache.
-   - **`pad_promote(key)`:** Graduates a settled scratchpad buffer out of the mutable tail and appends it cleanly onto the immutable `kv` prefix.
+   - Agents freely rewrite, patch, and delete scratchpad notes in place without mutating the `kv` log.
+   - **`pad_promote(key)`:** Graduates a settled scratchpad buffer out of the mutable tail and appends it onto the immutable `kv` prefix. Empty registers cannot be promoted.
 
 Heavy raw transcripts, diffs, and logs archive into content-addressed **lossless disk slabs** (`slab-<sha256[:12]>`) searchable via pure-stdlib BM25 (`ctx_search`) and pageable on demand (`ctx_slab_load`).
 
-Supersedes [`gro`](https://github.com/tjamescouch/gro) as a lightweight, zero-dependency Python 3.9+ engine and MCP plugin mountable by **Antigravity**, **Claude**, and local runtimes.
+This engine does **not** implement LSM generations, `frozen_base`, delta logs, or `ctx_compact`. Hot-context size is bounded by callers choosing what to keep in the scratchpad versus what to archive as slabs.
+
+Supersedes [`gro`](https://github.com/tjamescouch/gro) as a lightweight, zero-dependency Python 3.9+ engine and MCP plugin mountable by **Antigravity**, **Claude**, and local runtimes. The runtime uses POSIX `fcntl.flock` and is intended for Unix-like hosts.
 
 ## Components
 - [kv-and-scratchpad](components/lsm-scratchpad.md)

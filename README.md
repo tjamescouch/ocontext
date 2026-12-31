@@ -12,11 +12,25 @@ In causal self-attention, token $t$'s Key/Value state $(K_t, V_t)$ depends on ev
 
 | Region | Mutability | Prompt Position | Operations | KV Cache Impact |
 |---|---|---|---|---|
-| **1. KV Cache (`kv`)** | Strictly append-only | Upstream frozen prefix | `kv_append`, `pad_promote` | **0 bytes invalidated** (`prefix(t)` is an exact byte prefix of `prefix(t+1)`) |
-| **2. Scratchpad (`pad`)** | Freely editable in place | Downstream ephemeral tail | `pad_set`, `pad_edit`, `pad_delete` | **0 upstream KV blocks invalidated** |
-| **3. Lossless Slabs** | Content-addressed immutable | On-disk (`~/.ocontext`), paged on demand | `ctx_slab_archive`, `ctx_search`, `ctx_slab_load` | Keeps hot context `O(1)` across compactions |
+| **1. KV Cache (`kv`)** | Strictly append-only | Upstream frozen prefix | `kv_append`, `pad_promote` | Rendered prefix stays byte-monotonic across appends |
+| **2. Scratchpad (`pad`)** | Freely editable in place | Downstream ephemeral tail | `pad_set`, `pad_edit`, `pad_delete` | Scratchpad edits do not rewrite `kv.jsonl` |
+| **3. Lossless Slabs** | Content-addressed immutable | On-disk (`~/.ocontext` or `OCONTEXT_DIR`), paged on demand | `ctx_slab_archive`, `ctx_search`, `ctx_slab_load` | Large payloads leave the hot scratchpad |
 
-Zero external dependencies (Python 3.9+ standard library only). Zero listening ports (`stdio` MCP JSON-RPC 2.0). Advisory `flock` concurrency so multiple agents (**Antigravity**, **Claude**, and local workers) can share one project namespace safely.
+The engine stores files and renders a canonical KV prefix string. A host runtime is responsible for injecting that prefix into the model prompt. There is no LSM compaction step and no `ctx_compact` tool.
+
+Zero external dependencies (Python 3.9+ standard library only). Zero listening ports (newline-delimited MCP JSON-RPC 2.0 on `stdio`). Advisory `flock` concurrency so multiple agents (**Antigravity**, **Claude**, and local workers) can share one project namespace safely. POSIX/`fcntl` hosts only.
+
+## Run
+
+```bash
+# Engine data defaults to ~/.ocontext; override with OCONTEXT_DIR.
+export OCONTEXT_DIR="$HOME/.ocontext"
+
+# MCP server (newline-delimited JSON-RPC on stdin/stdout)
+python3 server/mcp_server.py
+```
+
+MCP tools: `kv_append`, `pad_set`, `pad_edit`, `pad_delete`, `pad_promote`, `ctx_view`, `ctx_status`, `ctx_slab_archive`, `ctx_slab_load`, `ctx_search`, `ctx_deja_vu`.
 
 ## Quick Verification
 
