@@ -26,6 +26,53 @@ def _store(args: dict[str, Any]) -> OContextStore:
     return OContextStore(namespace=str(args.get("namespace") or "default"))
 
 
+def _require_str(args: dict[str, Any], field: str, *, allow_empty: bool = False) -> str:
+    if field not in args:
+        raise ValueError(f"Missing required argument '{field}'.")
+    val = args[field]
+    if not isinstance(val, str):
+        raise ValueError(f"'{field}' must be a string.")
+    if not allow_empty and field != "content" and not val and field in {"topic", "key", "query", "slab_id", "action", "title", "old_text"}:
+        raise ValueError(f"'{field}' must be a non-empty string.")
+    return val
+
+
+def _optional_str(args: dict[str, Any], field: str) -> str | None:
+    if field not in args or args[field] is None:
+        return None
+    val = args[field]
+    if not isinstance(val, str):
+        raise ValueError(f"'{field}' must be a string.")
+    return val
+
+
+def _optional_bool(args: dict[str, Any], field: str, default: bool = False) -> bool:
+    if field not in args or args[field] is None:
+        return default
+    val = args[field]
+    if not isinstance(val, bool):
+        raise ValueError(f"'{field}' must be a boolean.")
+    return val
+
+
+def _optional_int(args: dict[str, Any], field: str, default: int) -> int:
+    if field not in args or args[field] is None:
+        return default
+    val = args[field]
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"'{field}' must be an integer.")
+    return val
+
+
+def _optional_tags(args: dict[str, Any]) -> list[str] | None:
+    if "tags" not in args or args["tags"] is None:
+        return None
+    tags = args["tags"]
+    if not isinstance(tags, list) or any(not isinstance(t, str) for t in tags):
+        raise ValueError("'tags' must be an array of strings.")
+    return tags
+
+
 # ---------------------------------------------------------------------------
 # Tool Implementations
 # ---------------------------------------------------------------------------
@@ -33,9 +80,9 @@ def _store(args: dict[str, Any]) -> OContextStore:
 def tool_kv_append(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
     entry = s.kv_append(
-        topic=str(args.get("topic") or ""),
-        content=str(args.get("content") or ""),
-        tags=args.get("tags") if isinstance(args.get("tags"), list) else None,
+        topic=_require_str(args, "topic"),
+        content=_require_str(args, "content"),
+        tags=_optional_tags(args),
     )
     st = s.status()
     return {"status": "appended", "entry": entry, "kv_prefix_sha256_16": st["kv_prefix_sha256_16"]}
@@ -43,34 +90,35 @@ def tool_kv_append(args: dict[str, Any]) -> dict[str, Any]:
 
 def tool_pad_set(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
-    slot = s.pad_set(key=str(args.get("key") or ""), content=str(args.get("content") or ""))
+    slot = s.pad_set(key=_require_str(args, "key"), content=_require_str(args, "content", allow_empty=True))
     return {"status": "set", "namespace": s.namespace, "slot": slot}
 
 
 def tool_pad_edit(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
     slot = s.pad_edit(
-        key=str(args.get("key") or ""),
-        old_text=str(args.get("old_text") or ""),
-        new_text=str(args.get("new_text") or ""),
-        replace_all=bool(args.get("replace_all", False)),
+        key=_require_str(args, "key"),
+        old_text=_require_str(args, "old_text"),
+        new_text=_require_str(args, "new_text", allow_empty=True),
+        replace_all=_optional_bool(args, "replace_all", False),
     )
     return {"status": "edited", "namespace": s.namespace, "slot": slot}
 
 
 def tool_pad_delete(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
-    deleted = s.pad_delete(key=str(args.get("key") or ""))
-    return {"status": "deleted" if deleted else "not_found", "namespace": s.namespace, "key": args.get("key")}
+    key = _require_str(args, "key")
+    deleted = s.pad_delete(key=key)
+    return {"status": "deleted" if deleted else "not_found", "namespace": s.namespace, "key": key}
 
 
 def tool_pad_promote(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
     entry = s.pad_promote(
-        key=str(args.get("key") or ""),
-        topic=args.get("topic"),
-        tags=args.get("tags") if isinstance(args.get("tags"), list) else None,
-        keep_in_pad=bool(args.get("keep_in_pad", False)),
+        key=_require_str(args, "key"),
+        topic=_optional_str(args, "topic"),
+        tags=_optional_tags(args),
+        keep_in_pad=_optional_bool(args, "keep_in_pad", False),
     )
     st = s.status()
     return {"status": "promoted", "entry": entry, "kv_prefix_sha256_16": st["kv_prefix_sha256_16"]}
@@ -87,9 +135,9 @@ def tool_ctx_status(args: dict[str, Any]) -> dict[str, Any]:
 def tool_ctx_slab_archive(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
     rec = s.slab_archive(
-        title=str(args.get("title") or ""),
-        content=str(args.get("content") or ""),
-        tags=args.get("tags") if isinstance(args.get("tags"), list) else None,
+        title=_require_str(args, "title"),
+        content=_require_str(args, "content"),
+        tags=_optional_tags(args),
     )
     return {"namespace": s.namespace, **rec}
 
@@ -97,24 +145,24 @@ def tool_ctx_slab_archive(args: dict[str, Any]) -> dict[str, Any]:
 def tool_ctx_slab_load(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
     return s.slab_load(
-        slab_id=str(args.get("slab_id") or ""),
-        offset_chars=int(args.get("offset_chars") or 0),
-        max_chars=(int(args["max_chars"]) if args.get("max_chars") is not None else 32768),
+        slab_id=_require_str(args, "slab_id"),
+        offset_chars=_optional_int(args, "offset_chars", 0),
+        max_chars=_optional_int(args, "max_chars", 32768),
     )
 
 
 def tool_ctx_search(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
-    hits = s.search(query=str(args.get("query") or ""), limit=int(args.get("limit") or 10))
+    hits = s.search(query=_require_str(args, "query"), limit=_optional_int(args, "limit", 10))
     return {"namespace": s.namespace, "count": len(hits), "results": hits}
 
 
 def tool_ctx_deja_vu(args: dict[str, Any]) -> dict[str, Any]:
     s = _store(args)
     return s.check_deja_vu(
-        action=str(args.get("action") or ""),
-        signature=str(args.get("signature") or ""),
-        threshold=int(args.get("threshold") or 2),
+        action=_require_str(args, "action"),
+        signature=_require_str(args, "signature", allow_empty=True),
+        threshold=_optional_int(args, "threshold", 2),
     )
 
 
@@ -306,12 +354,20 @@ TOOL_HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
 }
 
 
-def _handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
-    req_id = req.get("id")
+def _invalid_request(req_id: Any = None) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Invalid Request"}}
+
+
+def _handle_rpc(req: Any) -> dict[str, Any] | None:
     if not isinstance(req, dict):
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+        return _invalid_request(None)
+    req_id = req.get("id")
+    if req.get("jsonrpc") != "2.0" or not isinstance(req.get("method"), str):
+        return _invalid_request(req_id if "id" in req else None)
     method = req.get("method")
-    params = req.get("params") or {}
+    params = req.get("params") if "params" in req else {}
+    if params is None:
+        params = {}
 
     if method == "notifications/initialized" or req_id is None:
         return None
@@ -363,7 +419,11 @@ def main() -> int:
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}) + "\n")
             sys.stdout.flush()
             continue
-        resp = _handle_rpc(req)
+        try:
+            resp = _handle_rpc(req)
+        except Exception as exc:
+            req_id = req.get("id") if isinstance(req, dict) else None
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": f"Internal error: {exc}"}}
         if resp is not None:
             sys.stdout.write(json.dumps(resp, separators=(",", ":")) + "\n")
             sys.stdout.flush()

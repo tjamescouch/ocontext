@@ -1,22 +1,24 @@
-# LSM Scratchpad
+# KV Cache and Scratchpad
 
-Editable key-value register bank backed by an immutable base snapshot ($B_G$) and an append-only write-ahead delta log ($\Delta$).
+Two-region register store: an append-only KV log plus a freely editable scratchpad map. The historical filename `lsm-scratchpad.md` is retained for existing links; the implementation is **not** an LSM tree and has no generation counter, `frozen_base`, or compaction.
 
 ## State
-- Generation counter $G \ge 0$ and immutable base dictionary $B_G: \text{Key} \to \text{Text}$, with deterministic SHA-256 `base_hash`.
-- Ordered delta log $\Delta = [\delta_1, \dots, \delta_k]$ where each $\delta_i \in \{\text{SET}(k, v), \text{PATCH}(k, \text{old}, \text{new}), \text{DEL}(k)\}$ carries a monotonic sequence number `seq`.
+- `kv.jsonl`: newline-delimited JSON records `{seq, topic, content, tags, ts}` and optional `promoted_from_pad`. Sequence numbers start at 1 and increase by one per successful append/promote.
+- `scratchpad.json`: object mapping register key → `{key, content, rev, updated_at}`.
+- Rendered KV wire prefix (`render_kv_prefix()`): a canonical text block built from committed KV records. Scratchpad edits do not change this block. Appends and promotions extend it.
 
 ## Capabilities
-- Apply `set(key, value)`, `patch(key, old_text, new_text)`, and `delete(key)` by validating against the current materialized state $M = B_G \oplus \Delta$ and appending one immutable delta record to $\Delta$.
-- Render two dual representations:
-  1. **KV-Aligned Wire Prefix (`render_kv_wire`):** Canonical immutable `FROZEN_BASE[G]` block followed by append-only `DELTA[seq]` lines—guaranteed byte-prefix-monotonic across turns within generation $G$.
-  2. **Materialized View (`materialize`):** Clean folded key-value map $M$ with tombstones and superseded edits already collapsed.
-- Compact $B_G \oplus \Delta \to B_{G+1}$ (`compact`), resetting $\Delta = []$ and recording compaction savings.
+- `kv_append(topic, content, tags?)` appends one immutable KV record.
+- `pad_set(key, content)`, `pad_edit(key, old_text, new_text)`, and `pad_delete(key)` mutate only the scratchpad.
+- `pad_promote(key, topic?, tags?, keep_in_pad?)` copies a non-empty scratchpad register onto the KV log. If the last KV record is already a promotion of the same key and content, a retry finishes the pad delete without appending a duplicate.
+- `view()` / `status()` inspect both regions. `status()` reports KV prefix bytes/hash, scratchpad counts, and archived slab count.
 
 ## Interfaces
-- **exposes:** `set`, `patch`, `delete`, `get`, `materialize`, `render_kv_wire`, `compact`, `status`.
-- **depends on:** [slab-pager](slab-pager.md) to archive pre-compaction generation snapshots losslessly.
+- **exposes:** `kv_append`, `pad_set`, `pad_edit`, `pad_delete`, `pad_promote`, `render_kv_prefix`, `render_scratchpad_tail`, `view`, `status`.
+- **depends on:** [slab-pager](slab-pager.md) for optional archival of large payloads.
 
 ## Invariants
-- `materialize(B_G, Δ)` after `compact()` equals `materialize(B_{G+1}, [])` bit-for-bit.
-- `render_kv_wire` at sequence $k$ starts with the exact UTF-8 byte sequence of `render_kv_wire` at sequence $k-1$ for all $k$ within generation $G$.
+- Scratchpad mutations do not change `kv.jsonl` or `render_kv_prefix()`.
+- `render_kv_prefix()` after an append/promote starts with the exact UTF-8 bytes of the previous prefix.
+- Readers ignore an incomplete trailing KV fragment. The next locked `kv_append` / `pad_promote` repairs a torn tail, restores a missing final newline, and splits concatenated trailing objects so committed history is not dropped.
+- Corrupt `scratchpad.json` fails closed; it is not treated as an empty pad.
